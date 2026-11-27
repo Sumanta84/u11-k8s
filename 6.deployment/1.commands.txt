@@ -60,3 +60,25 @@ kubectl port-forward pod/git-sync 9000:80
   16 kubectl describe node lke673647-997933-jz29n
   17 kubectl get svc -o wide
   18 curl 172.105.57.49
+---
+after service file:
+kubectl get all
+kubectl get deployment hello-deploy
+kubectl get deployment.apps/hello-deploy
+kubectl describe deployment.apps/hello-deploy
+kubectl get rs
+kubectl describe rs hello-deploy-79fddcc997
+kubectl apply -f "C:\Users\elphi\Desktop\u11-k8s\deployment\lb.yml"
+kubectl delete service/lb-svc
+kubectl scale deployment.apps/hello-deploy --replicas 5
+kubectl scale deployment.apps/hello-deploy --replicas 7
+kubectl scale deployment.apps/hello-deploy --replicas 20
+kubectl apply -f "C:\Users\elphi\Desktop\u11-k8s\deployment\deploy.yml"
+kubectl delete deployment.apps/hello-deploy
+kubectl rollout status deployment.apps/hello-deploy
+kubectl rollout pause deployment.apps/hello-deploy
+kubectl rollout resume deployment.apps/hello-deploy
+kubectl rollout history deployment.apps/hello-deploy
+kubectl describe rs hello-deploy-79fddcc997
+kubectl rollout undo deployment.apps/hello-deploy --to-revision=1
+kubectl get pods --show-labels
