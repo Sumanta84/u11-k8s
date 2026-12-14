@@ -82,3 +82,14 @@ kubectl rollout history deployment.apps/hello-deploy
 kubectl describe rs hello-deploy-79fddcc997
 kubectl rollout undo deployment.apps/hello-deploy --to-revision=1
 kubectl get pods --show-labels
+
+-----
+ip neigh
+ipconfig /all
+ss -tunlp
+sudo nft list ruleset
+ip link
+docker run -d --name web nginx:latest
+kubectl drain <worker node name>
+kubectl uncordon <worker node name>
+kubectl get daemonsets -n <name space name(common_kube-system)>
