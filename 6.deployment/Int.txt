@@ -1,0 +1,137 @@
+# AWS DevOps + Terraform Interview Questions and Answers (6-8 Years)
+
+## 1. Terraform and Infrastructure Automation
+
+**Q1. How does Terraform manage state, and how do you handle it in a team?**
+Terraform state maps your config to real resources. In a team, I store it remotely in S3 with versioning and encryption enabled, and use DynamoDB (or S3 native locking in newer versions) for state locking. This prevents concurrent applies and corruption. I split state per environment and per component (network, EKS, data) to limit blast radius.
+
+**Q2. What is the difference between `count` and `for_each`?**
+`count` creates resources indexed by number, so removing an item from the middle of a list shifts indexes and can cause unwanted destroy/recreate. `for_each` uses a map or set with stable keys, so each resource is tracked by key. I prefer `for_each` for anything that isn't a simple on/off toggle (`count = var.enabled ? 1 : 0`).
+
+**Q3. How do you structure Terraform code for multiple environments?**
+I use reusable modules (VPC, EKS, IAM, RDS) with versioned sources, plus a thin environment layer (`dev/`, `stage/`, `prod/`) that passes variables into the modules. Each environment has its own backend and state. Workspaces work for small differences, but separate directories or pipelines are safer for production isolation.
+
+**Q4. What happens if someone changes a resource manually in the AWS console?**
+That's drift. `terraform plan` detects it by comparing state with real infrastructure. I can either re-apply to revert the change, or update the code to match and then apply. For prevention, I restrict console write access using IAM and SCPs, and run scheduled drift-detection plans in CI.
+
+**Q5. How do you import existing infrastructure into Terraform?**
+Use `terraform import <address> <id>`, or the declarative `import` block (Terraform 1.5+), which can also generate config with `-generate-config-out`. After importing, I run `plan` until it shows no diff.
+
+**Q6. Explain `terraform taint` / `-replace` and `moved` blocks.**
+`terraform apply -replace=<address>` forces recreation of a resource (it supersedes the deprecated `taint`). `moved` blocks tell Terraform that a resource was renamed or relocated in code, so it updates state rather than destroying and recreating.
+
+**Q7. How do you handle secrets in Terraform?**
+I never hardcode them. I fetch them from AWS Secrets Manager or SSM Parameter Store using data sources, or better, have the application read them at runtime. Secrets can still land in state, so the state bucket must be encrypted with KMS and tightly restricted. I mark variables and outputs as `sensitive = true`.
+
+**Q8. What are `lifecycle` rules?**
+`create_before_destroy` avoids downtime during replacement, `prevent_destroy` guards critical resources like databases, and `ignore_changes` skips attributes managed elsewhere (for example, desired capacity managed by an autoscaler).
+
+**Q9. How would you set up a Terraform CI/CD pipeline?**
+On a pull request: `fmt -check`, `validate`, `tflint`, security scans (tfsec/Checkov), then `plan` with the output posted to the PR. On merge: manual approval for prod, then `apply` using the saved plan file. The pipeline authenticates via an assumed IAM role (OIDC), not static keys.
+
+**Q10. Scenario: `terraform apply` fails halfway. What do you do?**
+Terraform saves partial progress in state, so I read the error, fix the cause (permissions, quota, dependency), and re-run `plan` and `apply`. If the state is locked after a crashed run, I confirm no one else is running and use `terraform force-unlock`. If state is corrupted, I restore from the S3 version history.
+
+## 2. AWS Core and DevOps Services
+
+**Q11. Explain VPC design for a production workload.**
+Multi-AZ, with public subnets (ALB, NAT gateways) and private subnets (app, EKS nodes), plus isolated subnets for databases. Private subnets reach the internet through NAT gateways (one per AZ for HA). I add VPC endpoints (S3, ECR, STS) to cut NAT costs and keep traffic private, and use flow logs for visibility.
+
+**Q12. Security Group vs NACL?**
+Security groups are stateful, attach to ENIs/instances, and only allow rules. NACLs are stateless, attach to subnets, and support allow and deny rules with ordered evaluation. I use security groups as the main control and NACLs as a coarse subnet-level backstop.
+
+**Q13. How do you secure IAM in a DevOps setup?**
+Least privilege, roles instead of long-lived access keys, permission boundaries and SCPs at the org level, MFA for humans, and IRSA or Pod Identity for workloads on EKS. I audit with IAM Access Analyzer and CloudTrail.
+
+**Q14. Explain how you'd do a zero-downtime deployment on AWS.**
+Options include rolling updates (Kubernetes), blue/green with ALB target group switching or CodeDeploy, and canary releases with weighted routing. All rely on health checks, readiness probes, and a quick rollback path.
+
+**Q15. Which services would you use for monitoring and logging?**
+CloudWatch (metrics, logs, alarms), CloudTrail (API audit), X-Ray for tracing, and Prometheus/Grafana on EKS. For logs, Fluent Bit shipping to CloudWatch or OpenSearch. Alerts go to SNS/PagerDuty/Slack.
+
+**Q16. How do you optimize AWS cost?**
+Right-size instances, use Savings Plans/Reserved Instances for steady load, Spot for fault-tolerant workloads (EKS node groups, CI runners), S3 lifecycle policies, remove idle resources, and use Cost Explorer with tagging to attribute spend.
+
+## 3. Networking
+
+**Q17. What happens when you type a URL and press Enter (from an infra view)?**
+DNS resolution (Route 53) returns an IP, a TCP handshake and TLS negotiation occur with the load balancer, the ALB routes by rules to a target group, the request reaches the app in a private subnet, and the response returns along the same path.
+
+**Q18. How do you connect two VPCs or on-prem to AWS?**
+VPC Peering for simple one-to-one connections (non-transitive), Transit Gateway for hub-and-spoke at scale, Site-to-Site VPN for quick encrypted connectivity, and Direct Connect for dedicated, predictable bandwidth. CIDR ranges must not overlap.
+
+**Q19. ALB vs NLB?**
+ALB works at Layer 7 (HTTP/HTTPS) with path and host routing and WAF integration. NLB works at Layer 4 (TCP/UDP) with very high performance, static IPs, and low latency.
+
+**Q20. An EC2 instance in a private subnet can't reach the internet. How do you troubleshoot?**
+Check the route table (0.0.0.0/0 → NAT gateway), that the NAT gateway sits in a public subnet with a route to an Internet Gateway, security group outbound rules, NACLs, and DNS resolution. Tools: `curl -v`, `traceroute`, `dig`, and VPC Reachability Analyzer.
+
+## 4. Docker, Containers and EKS
+
+**Q21. How do you make Docker images smaller and more secure?**
+Multi-stage builds, minimal base images (alpine/distroless), a non-root user, pinned versions, a `.dockerignore`, and image scanning (ECR scanning, Trivy). Order layers so rarely-changing steps come first to maximize cache.
+
+**Q22. Explain EKS architecture and responsibilities.**
+AWS manages the control plane (API server, etcd). You manage worker nodes (managed node groups, self-managed, or Fargate), networking (VPC CNI), add-ons, and workloads. Terraform typically provisions the cluster, node groups, OIDC provider, and IAM roles.
+
+**Q23. How do pods get AWS permissions on EKS?**
+Via IRSA (IAM Roles for Service Accounts) using the cluster's OIDC provider, or EKS Pod Identity. A Kubernetes service account is annotated or associated with an IAM role, so pods receive scoped temporary credentials instead of using the node's role.
+
+**Q24. How do you scale workloads and nodes in EKS?**
+HPA scales pods on CPU, memory, or custom metrics. Cluster Autoscaler or Karpenter scales nodes. Karpenter provisions right-sized nodes faster and supports Spot well.
+
+**Q25. A pod is stuck in `CrashLoopBackOff`. How do you debug it?**
+`kubectl describe pod` (events, exit codes, OOMKilled), `kubectl logs --previous`, check config maps, secrets, env vars, probes that are too aggressive, and resource limits. If needed, `kubectl exec` or an ephemeral debug container.
+
+**Q26. How would you upgrade an EKS cluster with minimal risk?**
+Review deprecated APIs, upgrade in a lower environment first, upgrade the control plane one minor version at a time, then add-ons (CoreDNS, kube-proxy, VPC CNI), then nodes (rolling replace with PodDisruptionBudgets in place). Verify and keep a rollback plan.
+
+**Q27. Explain Kubernetes Services and Ingress.**
+Services (ClusterIP, NodePort, LoadBalancer) give stable endpoints to pods. Ingress defines L7 routing, and on EKS the AWS Load Balancer Controller creates ALBs from Ingress resources.
+
+## 5. Ansible and Linux
+
+**Q28. When do you use Ansible vs Terraform?**
+Terraform provisions infrastructure declaratively (VPCs, EKS, RDS). Ansible handles configuration management (packages, services, files, hardening) and orchestration. They complement each other: Terraform creates the instance, Ansible configures it. In immutable setups, I'd rather bake AMIs with Packer plus Ansible.
+
+**Q29. What makes an Ansible playbook idempotent, and how do you ensure it?**
+Use modules (`apt`, `yum`, `service`, `template`) that check the current state rather than raw `shell` or `command`. If `shell` is unavoidable, use `creates`, `changed_when`, or `when` conditions. Run with `--check --diff` to verify.
+
+**Q30. How do you organize Ansible at scale?**
+Roles for reusability, inventories per environment (or AWS dynamic inventory via `amazon.aws.aws_ec2`), `group_vars`/`host_vars`, Ansible Vault for secrets, and handlers for service restarts. I'd lint with `ansible-lint` in CI.
+
+**Q31. A Linux server is slow. What's your troubleshooting approach?**
+Start with `top`/`htop` and `uptime` (load), `free -m` (memory/swap), `iostat` and `df -h` (disk I/O and space), `vmstat`, `ss -tulpn` and `netstat` (network), and `journalctl`/`dmesg` for errors (including OOM kills). Then narrow down to the process with `strace` or `lsof`.
+
+**Q32. Useful Linux commands you use daily?**
+`grep/awk/sed`, `find`, `tar`, `systemctl`, `journalctl`, `chmod/chown`, `crontab`, `tcpdump`, `rsync`, `ps`, `kill`, `lsblk`, `df/du`.
+
+## 6. Scripting and CI/CD (Nice to Have)
+
+**Q33. Give an example of a shell/Python automation you've written.**
+*Sample answer:* "A Python script using boto3 that scans for unattached EBS volumes and unused Elastic IPs across regions, tags them, and sends a Slack report. We scheduled it with Lambda and EventBridge, which cut monthly cost noticeably."
+
+**Q34. How do you handle failures in a Bash script?**
+`set -euo pipefail`, meaningful exit codes, `trap` for cleanup, quoting variables, and logging with timestamps.
+
+**Q35. Describe a CI/CD pipeline you've built.**
+*Sample answer:* "Code commit triggers build and unit tests, Docker image build, Trivy scan, push to ECR, then deploy to dev via Helm/ArgoCD. Promotion to stage and prod happens after integration tests and manual approval, with automated rollback on failed health checks."
+
+## 7. Scenario and Behavioral Questions
+
+**Q36. Production is down after a deployment. What do you do?**
+Stabilize first: roll back to the last known good version. Communicate status, then investigate using logs, metrics, and recent change history. After recovery, hold a blameless postmortem, document root cause and fixes, and add tests or alerts to prevent recurrence.
+
+**Q37. How would you design a highly available, secure 3-tier app on AWS using Terraform?**
+Modules for VPC (3 AZs, public/private/isolated subnets), ALB with WAF in public subnets, EKS or ASG-based app tier in private subnets, RDS Multi-AZ in isolated subnets, KMS encryption, Secrets Manager, CloudWatch alarms, and remote state with CI/CD enforcing plan and apply.
+
+**Q38. How do you enforce standards and compliance in infrastructure code?**
+Policy as code (OPA/Sentinel/Checkov), mandatory tagging via modules, SCPs, AWS Config rules, and peer-reviewed PRs.
+
+## Quick Tips for Candidates
+
+- Be ready to explain real projects: what you built, the problems you hit, and how you fixed them.
+- Expect a live or whiteboard scenario on VPC design, a Terraform module, or EKS troubleshooting.
+- Brush up on Terraform version-specific features (import blocks, `moved`, S3 native locking).
+
+I can also put this into a Word or PDF file, add a scoring rubric for interviewers, or create more advanced (8+ year level) questions if that would help.
